@@ -1,0 +1,19 @@
+[package]
+name = "editor_ui"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+engine_core = { path = "../engine_core" }
+scene_renderer = { path = "../scene_renderer" }
+bevy_ecs = { workspace = true }
+egui = { workspace = true }
+egui-wgpu = { workspace = true }
+egui-winit = { workspace = true }
+winit = { workspace = true }
+wgpu = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+glam = { workspace = true }

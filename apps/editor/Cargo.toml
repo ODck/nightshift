@@ -1,0 +1,16 @@
+[package]
+name = "editor"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+editor_ui = { path = "../../crates/editor_ui" }
+wgpu = { workspace = true }
+winit = { workspace = true }
+tokio = { workspace = true }
+env_logger = { workspace = true }
+glam = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+bytemuck = { version = "1.23", features = ["derive"] }

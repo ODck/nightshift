@@ -1,0 +1,16 @@
+[package]
+name = "scene_renderer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+engine_core = { path = "../engine_core" }
+wgpu = { workspace = true }
+winit = { workspace = true }
+tokio = { workspace = true }
+env_logger = { workspace = true }
+glam = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+log = { workspace = true }
+bytemuck = { version = "1.23", features = ["derive"] }

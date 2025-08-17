@@ -1,0 +1,48 @@
+[workspace]
+members = [
+    "crates/*",
+    "apps/*",
+]
+resolver = "2"
+
+[workspace.dependencies]
+# Core dependencies
+tokio = { version = "1.47", features = ["full", "rt", "macros"] }
+bevy_ecs = "0.16"
+winit = "0.30"
+gfx-hal = "0.9"
+wgpu = "25.0"
+
+# Math and utilities
+glam = "0.30"
+thiserror = "2.0"
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# UI dependencies
+egui = "0.32"
+egui-wgpu = "0.32"
+egui-winit = "0.32"
+
+# File system and compilation
+notify = "8.2"
+hot-lib-reloader = "0.8"
+dynamic-lib = "0.6"
+
+# Logging and debugging
+log = "0.4"
+env_logger = "0.11"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
