@@ -33,11 +33,11 @@
 - [x] `cargo run --example triangle` → colored triangle appears
 
 ## Level 3 – editor_ui shell
-- [ ] Add `egui = "0.28"` + `egui-wgpu` + `egui-winit` to `editor_ui/Cargo.toml`
-- [ ] Create `editor_ui/src/lib.rs`:
+- [x] Add `egui = "0.28"` + `egui-wgpu` + `egui-winit` to `editor_ui/Cargo.toml`
+- [x] Create `editor_ui/src/lib.rs`:
   - `pub fn run() { ... }` that opens a winit window
   - draws empty egui CentralPanel with “Hello Editor” label
-- [ ] `cargo run -p editor` → window with egui shows
+- [x] `cargo run -p editor` → window with egui shows
 
 ## Level 4 – engine_prelude convenience
 - [ ] `engine_prelude/src/lib.rs`:

@@ -35,55 +35,110 @@ use engine_core::app::{Core as CoreApp};
 use wgpu::{CommandEncoder, Device, Queue, TextureView};
 use winit::{event::WindowEvent, window::Window};
 
-use crate::EditorState;
+use crate::{EditorState, panels::*};
 
 /// Trait for extensible editor panels that connect to typed engine state.
 ///
 /// # How it connects to engine state
-/// Panels receive `&mut EditorState` providing type-safe access to:
-/// - ECS World for entity/component queries and modifications
-/// - Asset manager for loading/browsing assets
-/// - Selected entity for inspector editing
-/// - Viewport texture for game view display
+/// Panels receive direct access to both the engine Core and EditorState:
+/// - **Engine Core**: ECS World access for entity/component queries and modifications
+/// - **EditorState**: UI state management for selection, assets, and editor camera
+/// - **Command Queue**: Safe deferred operations through editor_state.command_queue_mut()
+///
+/// # Plugin extensibility
+/// Custom panels can extend the editor with specialized functionality:
+/// - Physics debugging panels with collision visualization
+/// - Animation editors with timeline and keyframe controls
+/// - Level design tools with terrain and lighting management
+/// - Performance profilers with frame time and memory analysis
+///
+/// # Example: Custom physics debug panel
+/// ```rust
+/// #[derive(Debug)]
+/// struct PhysicsDebugPanel;
+///
+/// impl EditorPanel for PhysicsDebugPanel {
+///     fn name(&self) -> &str { "Physics Debug" }
+///     
+///     fn draw(&mut self, ui: &mut egui::Ui, app: &mut Core, editor_state: &mut EditorState) {
+///         // Query physics components from ECS World
+///         let mut query = app.world_mut().query::<&RigidBody>();
+///         for rigidbody in query.iter(app.world()) {
+///             ui.label(format!("RigidBody velocity: {:?}", rigidbody.velocity));
+///         }
+///         
+///         // Physics controls through command queue
+///         if ui.button("Reset Physics").clicked() {
+///             editor_state.command_queue_mut().enqueue(
+///                 CustomCommand::ResetPhysics
+///             );
+///         }
+///     }
+/// }
+/// ```
 pub trait EditorPanel: std::fmt::Debug {
-    /// Panel display name in the editor
+    /// Panel display name in the editor interface
     fn name(&self) -> &str;
 
-    /// Draw the panel UI with typed access to engine state
+    /// Draw the panel UI with full access to engine and editor state
     ///
     /// # Arguments
-    /// * `ui` - egui UI context for drawing widgets
-    /// * `editor_state` - Typed mutable access to all engine systems
+    /// * `ui` - egui UI context for drawing widgets and handling input
+    /// * `app` - Mutable Core app reference for ECS World access
+    /// * `editor_state` - Mutable editor state for selection and command queue
     ///
     /// # How UI widgets connect to engine state
+    /// This method provides the bridge between immediate mode UI and engine core:
+    ///
+    /// ## Entity Management Pattern
     /// ```rust
-    /// fn draw(&mut self, ui: &mut egui::Ui, editor_state: &mut EditorState) {
-    ///     // Scene graph: query entities from ECS World
-    ///     let mut query = editor_state.world.query::<&Transform>();
-    ///     for (entity, transform) in query.iter_entities(&editor_state.world) {
-    ///         if ui.selectable_label(false, format!("Entity {:?}", entity)).clicked() {
-    ///             editor_state.select_entity(entity);
-    ///         }
-    ///     }
-    ///     
-    ///     // Inspector: edit selected entity components
-    ///     if let Some(entity) = editor_state.selected_entity {
-    ///         if let Some(mut transform) = editor_state.world.get_mut::<Transform>(entity) {
-    ///             ui.add(egui::Slider::new(&mut transform.translation.x, -10.0..=10.0));
-    ///         }
+    /// // Query entities from ECS World
+    /// let mut query = app.world_mut().query::<Entity>();
+    /// for entity in query.iter(app.world()) {
+    ///     if ui.button(format!("Select {:?}", entity)).clicked() {
+    ///         editor_state.select_entity(entity);
     ///     }
     /// }
     /// ```
-    fn draw(&mut self, ui: &mut egui::Ui, editor_state: &mut EditorState);
+    ///
+    /// ## Component Editing Pattern
+    /// ```rust
+    /// // Direct component modification (immediate)
+    /// if let Some(entity) = editor_state.selected_entity() {
+    ///     if let Some(mut transform) = app.world_mut().get_mut::<Transform>(entity) {
+    ///         ui.add(egui::Slider::new(&mut transform.translation.x, -10.0..=10.0));
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// ## Command Queue Pattern
+    /// ```rust
+    /// // Deferred operations through command queue
+    /// if ui.button("Create Entity").clicked() {
+    ///     editor_state.command_queue_mut().enqueue(
+    ///         EditorCommand::CreateEntity("New Entity".to_string())
+    ///     );
+    /// }
+    /// ```
+    fn draw(&mut self, ui: &mut egui::Ui, app: &mut CoreApp, editor_state: &mut EditorState);
 }
 
 /// Handles egui context, winit event translation, and wgpu rendering.
 ///
 /// # How UI widgets connect to engine state
-/// - Maintains references to engine systems (ECS World, asset manager)
-/// - Panels query and modify engine state during draw calls
-/// - Viewport panel displays renderer output as egui texture
-/// - Changes propagate back to engine immediately via mutable references
+/// The GuiRenderer orchestrates the complete editor interface using modular panels:
+/// - **Built-in Panels**: Scene hierarchy, inspector, asset browser, game viewport
+/// - **Plugin Panels**: Custom panels registered through add_panel()
+/// - **Engine Integration**: All panels receive direct access to Core and EditorState
+/// - **Command Execution**: Deferred command processing after UI rendering
+///
+/// # Plugin extensibility
+/// Register custom panels to extend editor functionality:
+/// ```rust
+/// let mut gui = GuiRenderer::new(&device, surface_format, &window);
+/// gui.add_panel(Box::new(CustomDebugPanel::new()));
+/// gui.add_panel(Box::new(PerformanceProfiler::new()));
+/// ```
 pub struct GuiRenderer {
     context: Context,
     state: EguiWinitState,
@@ -122,11 +177,19 @@ impl GuiRenderer {
         // Create egui_wgpu renderer for egui 0.32
         let wgpu_renderer = EguiWgpuRenderer::new(device, surface_format, None, 1, false);
 
+        //TODO: We will handle this later, can enable panels via config
+        let mut initial_panels: Vec<Box<dyn EditorPanel>> = Vec::new();
+        initial_panels.push(Box::new(SceneHierarchyPanel::default()));
+        initial_panels.push(Box::new(InspectorPanel::default()));
+        initial_panels.push(Box::new(AssetBrowserPanel::default()));
+        initial_panels.push(Box::new(GameViewportPanel::default()));
+        //initial_panels.push(Box::new(DebugVisibilityPanel::default()));
+
         Self {
             context,
             state,
             wgpu_renderer,
-            panels: Vec::new(),
+            panels: initial_panels,
         }
     }
 
@@ -227,152 +290,100 @@ impl GuiRenderer {
     /// # Arguments
     /// * `app` - Mutable reference to engine App providing World and EditorState access
     pub fn draw_panels(&mut self, app: &mut CoreApp, editor_state: &mut EditorState) {
-        println!("Drawing UI panels with editor state");
-
+ 
         // Pre-extract entities to avoid borrowing conflicts
         let entities: Vec<bevy_ecs::entity::Entity> = {
             let mut query = app.world_mut().query::<bevy_ecs::entity::Entity>();
             query.iter(app.world()).collect()
         };
 
-        // Scene hierarchy panel - connects to ECS World for entity management
-        egui::SidePanel::left("scene_hierarchy").show(&self.context, |ui| {
-            ui.heading("Scene");
-            ui.separator();
-
-            // Display entities with selection state from editor_state
-            for entity in &entities {
-                let is_selected = editor_state.selected_entity() == Some(*entity);
-                if ui.selectable_label(is_selected, format!("Entity {:?}", entity)).clicked() {
-                    editor_state.select_entity(*entity);
+        // Draw all registered panels
+        for panel in &mut self.panels {
+            match panel.name() {
+                "Debug Visibility" => {
+                    // Debug panel as floating window for maximum visibility
+                    egui::Window::new("🔴 DEBUG VISIBILITY 🔴")
+                        .fixed_pos([10.0, 10.0])
+                        .collapsible(false)
+                        .resizable(false)
+                        .show(&self.context, |ui| {
+                            panel.draw(ui, app, editor_state);
+                        });
                 }
-            }
-
-            if entities.is_empty() {
-                ui.label("No entities in scene");
-                if ui.button("Create Entity").clicked() {
-                    // Entity creation would be handled through command queue
-                    println!("Entity creation requested");
+                "Scene Hierarchy" => {
+                    // Scene hierarchy as left side panel
+                    egui::SidePanel::left("scene_hierarchy")
+                        .resizable(true)
+                        .min_width(200.0)
+                        .show(&self.context, |ui| {
+                            // Pass pre-extracted entities to avoid borrowing conflicts
+                            // Note: Panel implementation needs to be updated to accept entities
+                            panel.draw(ui, app, editor_state);
+                            
+                            // Temporary entity list integration until panel is updated
+                            ui.separator();
+                            ui.label("Current Entities:");
+                            for (index, entity) in entities.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let is_selected = editor_state.selected_entity() == Some(*entity);
+                                    if ui.selectable_label(is_selected, format!("Entity {} ({:?})", index + 1, entity)).clicked() {
+                                        editor_state.select_entity(*entity);
+                                        println!("🎯 Selected entity: {:?}", entity);
+                                    }
+                                    
+                                    if ui.small_button("🗑").clicked() {
+                                        editor_state.command_queue_mut().enqueue(
+                                            crate::editor_commands::EditorCommand::DeleteEntity(*entity)
+                                        );
+                                        if editor_state.selected_entity() == Some(*entity) {
+                                            editor_state.clear_selection();
+                                        }
+                                    }
+                                });
+                            }
+                        });
                 }
-            }
-        });
-
-        // Inspector panel - connects to selected entity for component editing
-        egui::SidePanel::right("inspector").show(&self.context, |ui| {
-            ui.heading("Inspector");
-            ui.separator();
-
-            if let Some(selected) = editor_state.selected_entity() {
-                ui.label(format!("Selected Entity: {:?}", selected));
-
-                // Editor camera controls (independent of game cameras)
-                ui.label("Editor Camera:");
-                let mut camera_pos = editor_state.camera_position();
-                ui.add(egui::Slider::new(&mut camera_pos.x, -10.0..=10.0).text("X"));
-                ui.add(egui::Slider::new(&mut camera_pos.y, -10.0..=10.0).text("Y"));
-                ui.add(egui::Slider::new(&mut camera_pos.z, -10.0..=10.0).text("Z"));
-                editor_state.set_camera_position(camera_pos);
-
-                // Component editing would be handled through command queue
-                // to avoid borrowing app within UI closures
-                ui.separator();
-                ui.label("Component editing:");
-                ui.label("(Implemented via command queue pattern)");
-                
-            } else {
-                ui.label("No entity selected");
-                ui.label("Select an entity in the Scene panel");
-            }
-        });
-
-        // Asset browser panel - connects to asset registry for content management  
-        egui::TopBottomPanel::bottom("asset_browser").show(&self.context, |ui| {
-            ui.heading("Assets");
-            ui.separator();
-
-            // Access assets through editor_state
-            if editor_state.assets().is_empty() {
-                ui.label("No assets loaded");
-                if ui.button("Scan Assets").clicked() {
-                    editor_state.scan_assets_directory("assets");
+                "Inspector" => {
+                    // Inspector as right side panel
+                    egui::SidePanel::right("inspector")
+                        .resizable(true)
+                        .min_width(250.0)
+                        .show(&self.context, |ui| {
+                            panel.draw(ui, app, editor_state);
+                        });
                 }
-            } else {
-                ui.label(format!("Found {} assets:", editor_state.assets().len()));
-                
-                // Clone asset data to avoid borrowing during iteration
-                let assets: Vec<(String, String)> = editor_state.assets().clone().into_iter().collect();
-                
-                for (name, path) in assets {
-                    ui.horizontal(|ui| {
-                        let icon = if name.ends_with(".png") || name.ends_with(".jpg") {
-                            "🖼️"
-                        } else if name.ends_with(".gltf") || name.ends_with(".obj") {
-                            "🎨"
-                        } else if name.ends_with(".ogg") || name.ends_with(".wav") {
-                            "🎵"
-                        } else {
-                            "📄"
-                        };
-
-                        if ui.button(format!("{} Load", icon)).clicked() {
-                            println!("Loading asset: {} from {}", name, path);
-                            // Asset loading would be handled through command queue
-                        }
-                        ui.label(&name);
+                "Asset Browser" => {
+                    // Asset browser as bottom panel
+                    egui::TopBottomPanel::bottom("asset_browser")
+                        .resizable(true)
+                        .min_height(120.0)
+                        .show(&self.context, |ui| {
+                            panel.draw(ui, app, editor_state);
+                        });
+                }
+                "Game Viewport" => {
+                    // Game viewport as central panel
+                    egui::CentralPanel::default().show(&self.context, |ui| {
+                        panel.draw(ui, app, editor_state);
+                        
+                        // Add entity count display
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Entities in world: {}", entities.len()));
+                            ui.separator();
+                            ui.label(format!("Selected: {:?}", editor_state.selected_entity()));
+                        });
                     });
                 }
+                _ => {
+                    // Custom panels as floating windows
+                    egui::Window::new(panel.name())
+                        .resizable(true)
+                        .show(&self.context, |ui| {
+                            panel.draw(ui, app, editor_state);
+                        });
+                }
             }
-        });
-
-        // Game viewport panel - provides simulation controls and game preview
-        egui::CentralPanel::default().show(&self.context, |ui| {
-            ui.heading("Viewport");
-            ui.separator();
-
-            // Play/pause controls using editor state
-            ui.horizontal(|ui| {
-                let play_text = if editor_state.is_playing() { "⏸ Pause" } else { "▶ Play" };
-                if ui.button(play_text).clicked() {
-                    editor_state.toggle_play_mode();
-                    println!("Game mode: {}", if editor_state.is_playing() { "Playing" } else { "Paused" });
-                }
-                if ui.button("⏹ Stop").clicked() {
-                    editor_state.set_play_mode(false);
-                    println!("Game stopped");
-                }
-            });
-
-            ui.separator();
-
-            // Viewport display area
-            let available_size = ui.available_size();
-            let (_, rect) = ui.allocate_space(available_size);
-            
-            // Placeholder viewport (game texture would be rendered here)
-            ui.painter().rect_filled(
-                rect,
-                5.0,
-                egui::Color32::from_rgb(40, 40, 60)
-            );
-            
-            ui.allocate_ui_at_rect(rect, |ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.colored_label(
-                        egui::Color32::WHITE,
-                        format!("Game Viewport\nCamera: {:.1?}\nMode: {}", 
-                            editor_state.camera_position(),
-                            if editor_state.is_playing() { "Playing" } else { "Editing" }
-                        )
-                    );
-                });
-            });
-        });
-
-        // Draw extensible plugin panels
-        for panel in &mut self.panels {
-            egui::Window::new(panel.name()).show(&self.context, |ui| {
-                panel.draw(ui, editor_state);
-            });
         }
     }
 
@@ -412,13 +423,6 @@ impl GuiRenderer {
         let tris = self
             .context
             .tessellate(output.shapes, output.pixels_per_point);
-        
-        println!("UI rendering stats: {} shapes, {} vertices", 
-         tris.len(), 
-         tris.iter().map(|t| match &t.primitive {
-             egui::epaint::Primitive::Mesh(mesh) => mesh.vertices.len(),
-             _ => 0,
-         }).sum::<usize>());
 
         for (id, image_delta) in &output.textures_delta.set {
             self.wgpu_renderer
@@ -452,276 +456,5 @@ impl GuiRenderer {
             self.wgpu_renderer.render(&mut render_pass, &tris, &screen_desc);
             // render_pass is automatically dropped here, ending the borrow
         }
-    }
-}
-
-/// Scene hierarchy panel for entity management and selection.
-///
-/// # How it connects to engine state
-/// Provides a tree view of all entities in the ECS World:
-/// - Queries `App.world()` for all entities using ECS query system
-/// - Displays entity list with component information when available
-/// - Updates `EditorState.selected_entity` when user clicks on entities
-/// - Selected entity drives inspector panel content for component editing
-///
-/// # Example: Entity selection workflow
-/// 1. Scene hierarchy queries all entities: `app.world().query::<Entity>()`
-/// 2. User clicks on entity in the list
-/// 3. Panel calls `editor_state.select_entity(entity)`
-/// 4. Inspector panel detects selection change and displays components
-/// 5. Component modifications in inspector update ECS World immediately
-#[derive(Debug, Clone, PartialEq)]
-pub struct SceneHierarchyPanel {
-    /// Panel title displayed in UI
-    title: String,
-}
-
-impl SceneHierarchyPanel {
-    /// Creates a new scene hierarchy panel with default title.
-    ///
-    /// # Returns
-    /// Panel configured for entity management with "Scene Hierarchy" title
-    pub fn new() -> Self {
-        Self {
-            title: "Scene Hierarchy".to_string(),
-        }
-    }
-
-    /// Creates a scene hierarchy panel with custom title.
-    ///
-    /// # Arguments
-    /// * `title` - Custom title for the panel header
-    ///
-    /// # Returns
-    /// Panel configured with the specified title
-    pub fn with_title(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-        }
-    }
-}
-
-impl Default for SceneHierarchyPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EditorPanel for SceneHierarchyPanel {
-    fn name(&self) -> &str {
-        &self.title
-    }
-
-    /// Draws entity list with selection interface connected to engine state.
-    ///
-    /// # How UI widgets connect to engine state
-    /// This implementation demonstrates the core pattern for engine state integration:
-    ///
-    /// 1. **Entity Query**: Reads from ECS World to display all entities
-    /// 2. **Selection State**: Tracks current selection via `editor_state.selected_entity`
-    /// 3. **User Interaction**: Updates selection when user clicks on entities
-    /// 4. **Visual Feedback**: Highlights selected entity with different appearance
-    ///
-    /// # Arguments
-    /// * `ui` - egui UI context for widget rendering and input handling
-    /// * `editor_state` - Mutable editor state for selection management
-    fn draw(&mut self, ui: &mut egui::Ui, editor_state: &mut EditorState) {
-        ui.label("Entities in Scene:");
-        ui.separator();
-
-        // Note: In this simplified implementation, we don't have direct access to App.world()
-        // In a full implementation, this would be passed through or accessed via a different pattern:
-        //
-        // let mut query = app.world().query::<Entity>();
-        // for entity in query.iter(app.world()) {
-        //     let is_selected = editor_state.selected_entity == Some(entity);
-        //     if ui.selectable_label(is_selected, format!("Entity {:?}", entity)).clicked() {
-        //         editor_state.select_entity(entity);
-        //     }
-        // }
-
-        // Placeholder demonstration of entity selection pattern
-        ui.label("Example entities (real implementation would query ECS World):");
-
-        if ui.selectable_label(false, "🎮 Player Entity").clicked() {
-            ui.ctx().debug_text("Selected: Player Entity".to_string());
-        }
-
-        if ui.selectable_label(false, "💡 Light Entity").clicked() {
-            ui.ctx().debug_text("Selected: Light Entity".to_string());
-        }
-
-        if ui.selectable_label(false, "📦 Crate Entity").clicked() {
-            ui.ctx().debug_text("Selected: Crate Entity".to_string());
-        }
-
-        ui.separator();
-        ui.label(format!("Selected: {:?}", editor_state.selected_entity()));
-        ui.label(format!("Camera: {:.1?}", editor_state.camera_position()));
-    }
-}
-
-/// Asset browser panel for content management and loading.
-///
-/// # How it connects to engine state
-/// Provides file browser interface for engine assets:
-/// - Reads from `EditorState.assets` HashMap for available assets
-/// - Displays asset names with file type icons and metadata
-/// - Triggers asset loading operations when user interacts with items
-/// - Supports asset scanning and registration workflows
-///
-/// # Example: Asset loading workflow
-/// 1. Asset browser displays registered assets from `editor_state.assets`
-/// 2. User clicks on asset file in the browser
-/// 3. Panel triggers loading: `app.load_asset(path)`
-/// 4. Loaded asset becomes available for assignment to entities
-/// 5. Inspector panel can reference loaded assets in component fields
-#[derive(Debug, Clone, PartialEq)]
-pub struct AssetBrowserPanel {
-    /// Panel title displayed in UI
-    title: String,
-}
-
-impl AssetBrowserPanel {
-    /// Creates a new asset browser panel with default title.
-    pub fn new() -> Self {
-        Self {
-            title: "Asset Browser".to_string(),
-        }
-    }
-
-    /// Creates an asset browser panel with custom title.
-    pub fn with_title(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-        }
-    }
-}
-
-impl Default for AssetBrowserPanel {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl EditorPanel for AssetBrowserPanel {
-    fn name(&self) -> &str {
-        &self.title
-    }
-
-    /// Displays asset browser with loading interface connected to engine state.
-    ///
-    /// # How UI widgets connect to engine state
-    /// Asset management workflow through editor state integration:
-    ///
-    /// 1. **Asset Registry**: Reads from `editor_state.assets` for available files
-    /// 2. **File Display**: Shows asset names with icons and metadata
-    /// 3. **Loading Interface**: Provides buttons to load assets into engine
-    /// 4. **Scanning Support**: Allows discovery of new assets in project directories
-    ///
-    /// # Arguments
-    /// * `ui` - egui UI context for widget rendering and file operations
-    /// * `editor_state` - Mutable editor state for asset registry management
-    fn draw(&mut self, ui: &mut egui::Ui, editor_state: &mut EditorState) {
-        ui.label("Project Assets:");
-        ui.separator();
-
-        // Display assets from editor state registry
-        if editor_state.assets().is_empty() {
-            ui.label("No assets found in project");
-            ui.label("Click 'Scan Assets' to discover available files");
-
-            if ui.button("🔍 Scan Assets").clicked() {
-                // Add example assets for demonstration
-                editor_state.add_asset(
-                    "player_texture.png".to_string(),
-                    "assets/textures/player.png".to_string(),
-                );
-                editor_state.add_asset(
-                    "environment_model.gltf".to_string(),
-                    "assets/models/environment.gltf".to_string(),
-                );
-                editor_state.add_asset(
-                    "background_music.ogg".to_string(),
-                    "assets/audio/music.ogg".to_string(),
-                );
-                editor_state
-                    .add_asset("ui_font.ttf".to_string(), "assets/fonts/ui.ttf".to_string());
-            }
-        } else {
-            // Show loaded assets with interaction interface
-            ui.label(format!("Found {} assets:", editor_state.assets().len()));
-            ui.separator();
-
-            for (name, path) in editor_state.assets() {
-                ui.horizontal(|ui| {
-                    // File type icon based on extension
-                    let icon = if name.ends_with(".png") || name.ends_with(".jpg") {
-                        "🖼️"
-                    } else if name.ends_with(".gltf") || name.ends_with(".obj") {
-                        "🎨"
-                    } else if name.ends_with(".ogg") || name.ends_with(".wav") {
-                        "🎵"
-                    } else if name.ends_with(".ttf") || name.ends_with(".otf") {
-                        "📝"
-                    } else {
-                        "📄"
-                    };
-
-                    if ui.button(format!("{} Load", icon)).clicked() {
-                        println!("Loading asset: {} from {}", name, path);
-                        // In full implementation: app.load_asset(path);
-                    }
-
-                    ui.label(name);
-                });
-            }
-
-            ui.separator();
-
-            if ui.button("🔄 Refresh").clicked() {
-                println!("Rescanning asset directories...");
-                // In full implementation: rescan filesystem for new assets
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scene_hierarchy_panel_has_correct_name() {
-        let panel = SceneHierarchyPanel::new();
-        assert_eq!(panel.name(), "Scene Hierarchy");
-    }
-
-    #[test]
-    fn scene_hierarchy_panel_custom_title() {
-        let panel = SceneHierarchyPanel::with_title("Custom Scene");
-        assert_eq!(panel.name(), "Custom Scene");
-    }
-
-    #[test]
-    fn asset_browser_panel_has_correct_name() {
-        let panel = AssetBrowserPanel::new();
-        assert_eq!(panel.name(), "Asset Browser");
-    }
-
-    #[test]
-    fn asset_browser_panel_custom_title() {
-        let panel = AssetBrowserPanel::with_title("Custom Assets");
-        assert_eq!(panel.name(), "Custom Assets");
-    }
-
-    #[test]
-    fn panels_implement_debug() {
-        let scene_panel = SceneHierarchyPanel::new();
-        let asset_panel = AssetBrowserPanel::new();
-
-        // These should compile due to Debug implementation
-        println!("{:?}", scene_panel);
-        println!("{:?}", asset_panel);
     }
 }

@@ -15,6 +15,8 @@
 
 use bevy_ecs::entity::Entity;
 use std::collections::HashMap;
+use crate::editor_commands::CommandQueue;
+use engine_core::app::Core;
 
 /// Editor-specific state that extends the core App functionality.
 ///
@@ -28,22 +30,32 @@ use std::collections::HashMap;
 /// - Maintains asset registry for browser display and loading operations
 /// - Tracks editor camera and viewport state independent of game cameras
 /// - Provides play/pause state for editor simulation control
+/// - Uses command queue for safe UI-to-engine communication
 ///
-/// # Example: Basic editor state usage
+/// # Example: Basic editor state usage with command queue
 /// ```
 /// use editor_ui::editor_state::EditorState;
+/// use editor_ui::editor_commands::EditorCommand;
 /// use bevy_ecs::entity::Entity;
+/// use engine_core::app::Core;
 ///
 /// let mut editor_state = EditorState::default();
+/// let mut engine = Core::new();
 ///
-/// // Simulate entity selection
-/// let entity = Entity::from_raw(42); // In real use, get from ECS World
-/// editor_state.select_entity(entity);
-/// assert_eq!(editor_state.selected_entity(), Some(entity));
+/// // UI widgets enqueue commands
+/// editor_state.command_queue_mut().enqueue(
+///     EditorCommand::CreateEntity("Player".to_string())
+/// );
 ///
-/// // Add assets for browser
-/// editor_state.add_asset("player.png".to_string(), "assets/player.png".to_string());
-/// assert!(editor_state.get_asset_path("player.png").is_some());
+/// // Execute commands after UI rendering
+/// let created_entities = editor_state.execute_commands(&mut engine);
+/// assert_eq!(created_entities.len(), 1);
+///
+/// // Entity selection
+/// if let Some(entity) = created_entities.first() {
+///     editor_state.select_entity(*entity);
+///     assert_eq!(editor_state.selected_entity(), Some(*entity));
+/// }
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditorState {
@@ -55,6 +67,8 @@ pub struct EditorState {
     camera_position: glam::Vec3,
     /// Whether the editor is in play mode (running game systems)
     is_playing: bool,
+    /// Command queue for batching editor operations
+    command_queue: CommandQueue,
 }
 
 impl Default for EditorState {
@@ -64,6 +78,7 @@ impl Default for EditorState {
             assets: HashMap::new(),
             camera_position: glam::Vec3::new(0.0, 0.0, 5.0),
             is_playing: false,
+            command_queue: CommandQueue::default(),
         }
     }
 }
@@ -84,6 +99,12 @@ impl EditorState {
     /// Editor UI panels need to know which entity is being inspected
     /// to display and modify its components appropriately.
     ///
+    /// # How UI widgets connect to engine state
+    /// Scene hierarchy and inspector panels use this to:
+    /// - Highlight selected entities in the scene tree
+    /// - Display component data in the inspector
+    /// - Enable context-sensitive operations
+    ///
     /// # Returns
     /// `Some(Entity)` if an entity is selected, `None` otherwise.
     pub fn selected_entity(&self) -> Option<Entity> {
@@ -98,12 +119,13 @@ impl EditorState {
     ///
     /// # How it interacts with engine core
     /// The selected entity ID references an entity in the engine's ECS World,
-    /// allowing the inspector to query and modify its components.
+    /// allowing the inspector to query and modify its components through
+    /// the command queue system.
     ///
     /// # Arguments
     /// * `entity` - The entity to select for editing
     ///
-    /// # Example: Entity selection workflow
+    /// # Example: Entity selection workflow in scene hierarchy
     /// ```
     /// use editor_ui::editor_state::EditorState;
     /// use bevy_ecs::entity::Entity;
@@ -111,8 +133,11 @@ impl EditorState {
     /// let mut editor_state = EditorState::new();
     /// let entity = Entity::from_raw(42);
     ///
+    /// // UI widget responds to click
     /// editor_state.select_entity(entity);
     /// assert_eq!(editor_state.selected_entity(), Some(entity));
+    ///
+    /// // Inspector panel now shows this entity's components
     /// ```
     pub fn select_entity(&mut self, entity: Entity) {
         self.selected_entity = Some(entity);
@@ -123,6 +148,13 @@ impl EditorState {
     /// # Why this system exists
     /// Editor needs to be able to deselect entities when clicking
     /// on empty space or when the selected entity is deleted.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Triggered by:
+    /// - Clicking empty space in viewport
+    /// - Selected entity deletion
+    /// - Escape key press
+    /// - Scene clear operations
     pub fn clear_selection(&mut self) {
         self.selected_entity = None;
     }
@@ -132,6 +164,12 @@ impl EditorState {
     /// # Why this system exists
     /// Asset browser and other UI panels need to display available
     /// assets without being able to modify the registry directly.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Asset browser uses this to:
+    /// - Display file listings with proper icons
+    /// - Show asset metadata and thumbnails
+    /// - Enable drag-drop operations to scene hierarchy
     pub fn assets(&self) -> &HashMap<String, String> {
         &self.assets
     }
@@ -142,11 +180,17 @@ impl EditorState {
     /// Asset browser needs to display available assets for
     /// loading into the scene or assigning to entities.
     ///
+    /// # How UI widgets connect to engine state
+    /// Asset discovery and import workflows use this to:
+    /// - Register newly found files during directory scanning
+    /// - Add imported assets to the project registry
+    /// - Update asset browser display after file operations
+    ///
     /// # Arguments
     /// * `name` - Display name for the asset browser
     /// * `path` - File path for loading the asset
     ///
-    /// # Example: Asset registration
+    /// # Example: Asset registration from file scanner
     /// ```
     /// use editor_ui::editor_state::EditorState;
     ///
@@ -168,6 +212,12 @@ impl EditorState {
     /// Asset management needs to support removing assets that
     /// are no longer available or needed in the project.
     ///
+    /// # How UI widgets connect to engine state
+    /// Asset browser cleanup operations use this to:
+    /// - Remove deleted files from the registry
+    /// - Clean up after asset move/rename operations
+    /// - Support asset exclusion workflows
+    ///
     /// # Returns
     /// The path of the removed asset, or `None` if not found.
     pub fn remove_asset(&mut self, name: &str) -> Option<String> {
@@ -179,6 +229,12 @@ impl EditorState {
     /// # Why this system exists
     /// Asset loading operations need to resolve asset names
     /// to actual file paths for loading into the engine.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Asset browser and inspector use this to:
+    /// - Resolve asset references for loading commands
+    /// - Display full paths in tooltips
+    /// - Validate asset availability before operations
     ///
     /// # Arguments
     /// * `name` - Asset name as displayed in the browser
@@ -194,6 +250,12 @@ impl EditorState {
     /// # Why this system exists
     /// Editor viewport rendering needs independent camera control
     /// separate from any game cameras in the scene.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Viewport controls use this to:
+    /// - Display current camera position in UI
+    /// - Implement camera movement widgets
+    /// - Save/restore viewport states
     pub fn camera_position(&self) -> glam::Vec3 {
         self.camera_position
     }
@@ -203,6 +265,12 @@ impl EditorState {
     /// # Why this system exists
     /// Editor viewport needs independent camera control
     /// separate from any game cameras in the scene.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Viewport controls use this to:
+    /// - Update camera from mouse/keyboard input
+    /// - Implement "focus on entity" operations
+    /// - Restore saved viewport positions
     ///
     /// # Arguments
     /// * `position` - New camera position in world space
@@ -215,6 +283,12 @@ impl EditorState {
     /// # Why this system exists
     /// Editor UI needs to display the current simulation state
     /// and enable/disable editing capabilities accordingly.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Play controls and inspector use this to:
+    /// - Show appropriate play/pause button states
+    /// - Disable entity editing during gameplay
+    /// - Switch between edit and runtime camera systems
     pub fn is_playing(&self) -> bool {
         self.is_playing
     }
@@ -225,16 +299,24 @@ impl EditorState {
     /// Editor needs to switch between editing (where entities can be
     /// modified) and play mode (where game systems run normally).
     ///
-    /// # Example: Play mode control
+    /// # How UI widgets connect to engine state
+    /// Play controls use this to:
+    /// - Implement play/pause button functionality
+    /// - Handle spacebar or F5 shortcuts
+    /// - Switch editor modes during testing
+    ///
+    /// # Example: Play mode control in viewport
     /// ```
     /// use editor_ui::editor_state::EditorState;
     ///
     /// let mut editor_state = EditorState::new();
     /// assert!(!editor_state.is_playing());
     ///
+    /// // UI button click toggles mode
     /// editor_state.toggle_play_mode();
     /// assert!(editor_state.is_playing());
     ///
+    /// // Another click toggles back
     /// editor_state.toggle_play_mode();
     /// assert!(!editor_state.is_playing());
     /// ```
@@ -248,6 +330,12 @@ impl EditorState {
     /// Editor UI needs precise control over play mode state,
     /// not just toggling between states.
     ///
+    /// # How UI widgets connect to engine state
+    /// Used by:
+    /// - Separate play and stop buttons
+    /// - Scene loading operations that reset to edit mode
+    /// - Error recovery that forces edit mode
+    ///
     /// # Arguments
     /// * `playing` - Whether the editor should be in play mode
     pub fn set_play_mode(&mut self, playing: bool) {
@@ -260,10 +348,16 @@ impl EditorState {
     /// Editor asset browser needs to discover available assets
     /// in the project directory structure automatically.
     ///
+    /// # How UI widgets connect to engine state
+    /// Asset browser uses this to:
+    /// - Populate initial asset listings
+    /// - Refresh asset browser after file system changes
+    /// - Import new assets from external directories
+    ///
     /// # Arguments
     /// * `asset_dir` - Base directory to scan for assets
     ///
-    /// # Example: Asset scanning
+    /// # Example: Asset scanning from browser refresh
     /// ```
     /// use editor_ui::editor_state::EditorState;
     ///
@@ -274,8 +368,8 @@ impl EditorState {
     /// assert_eq!(editor_state.assets().len(), 1);
     /// ```
     pub fn scan_assets_directory(&mut self, asset_dir: &str) {
-        // TODO: Implement directory scanning
-        // For now, add some example assets for testing
+        // TODO: Implement directory scanning with proper file system integration
+        // For now, add some example assets for testing UI functionality
         self.add_asset(
             "example_texture.png".to_string(),
             format!("{}/textures/example.png", asset_dir),
@@ -288,6 +382,101 @@ impl EditorState {
             "example_audio.ogg".to_string(),
             format!("{}/audio/example.ogg", asset_dir),
         );
+    }
+
+    /// Gets read-only access to the command queue for status display.
+    ///
+    /// # Why this system exists
+    /// UI status bars and debug panels need to display pending operation
+    /// counts and command execution results without modifying the queue.
+    ///
+    /// # How UI widgets connect to engine state
+    /// Status displays use this to:
+    /// - Show pending operation counts
+    /// - Display recent command results
+    /// - Provide feedback about system activity
+    pub fn command_queue(&self) -> &CommandQueue {
+        &self.command_queue
+    }
+
+    /// Gets mutable access to the command queue for UI operations.
+    ///
+    /// # Why this system exists
+    /// Editor UI widgets need to enqueue commands for batch processing
+    /// by the engine core, avoiding borrowing conflicts during rendering.
+    ///
+    /// # How UI widgets connect to engine state
+    /// This is the primary method for UI widgets to request engine operations:
+    ///
+    /// ```rust
+    /// // Scene hierarchy "Add Entity" button
+    /// if ui.button("Add Entity").clicked() {
+    ///     editor_state.command_queue_mut().enqueue(
+    ///         EditorCommand::CreateEntity("New Entity".to_string())
+    ///     );
+    /// }
+    ///
+    /// // Asset browser double-click to load
+    /// if ui.button(&asset_name).double_clicked() {
+    ///     editor_state.command_queue_mut().enqueue(
+    ///         EditorCommand::LoadAsset {
+    ///             name: asset_name.clone(),
+    ///             path: asset_path.clone(),
+    ///         }
+    ///     );
+    /// }
+    /// ```
+    pub fn command_queue_mut(&mut self) -> &mut CommandQueue {
+        &mut self.command_queue
+    }
+
+    /// Executes all pending commands and returns created entities.
+    ///
+    /// # Why this system exists
+    /// Applies all enqueued commands to the engine core,
+    /// updating the world state based on editor actions.
+    ///
+    /// # How UI widgets connect to engine state
+    /// This completes the UI-to-engine workflow:
+    ///
+    /// 1. **UI Phase**: Widgets enqueue commands during rendering
+    /// 2. **Execute Phase**: This method applies commands to engine
+    /// 3. **Update Phase**: Created entities update editor state for next frame
+    ///
+    /// # Arguments
+    /// * `engine_core` - Mutable reference to the core engine instance
+    ///
+    /// # Returns
+    /// Vector of entities that were created by the executed commands
+    ///
+    /// # Example: Complete editor update cycle
+    /// ```
+    /// use editor_ui::editor_state::EditorState;
+    /// use editor_ui::editor_commands::EditorCommand;
+    /// use engine_core::app::Core;
+    ///
+    /// let mut editor_state = EditorState::new();
+    /// let mut engine = Core::new();
+    ///
+    /// // UI widgets enqueue operations during rendering
+    /// editor_state.command_queue_mut().enqueue(
+    ///     EditorCommand::CreateEntity("Player".to_string())
+    /// );
+    /// editor_state.command_queue_mut().enqueue(
+    ///     EditorCommand::CreateEntity("Enemy".to_string())
+    /// );
+    ///
+    /// // After UI rendering, execute commands
+    /// let created_entities = editor_state.execute_commands(&mut engine);
+    /// assert_eq!(created_entities.len(), 2);
+    ///
+    /// // Update editor state for next frame
+    /// if let Some(first_entity) = created_entities.first() {
+    ///     editor_state.select_entity(*first_entity);
+    /// }
+    /// ```
+    pub fn execute_commands(&mut self, engine_core: &mut Core) -> Vec<Entity> {
+        self.command_queue.execute_all(engine_core)
     }
 }
 
@@ -302,6 +491,7 @@ mod tests {
         assert_eq!(editor_state.assets().len(), 0);
         assert_eq!(editor_state.camera_position(), glam::Vec3::new(0.0, 0.0, 5.0));
         assert!(!editor_state.is_playing());
+        assert!(editor_state.command_queue().is_empty());
     }
 
     #[test]
@@ -369,5 +559,68 @@ mod tests {
         // Verify example assets were added
         assert!(editor_state.assets().len() > 0);
         assert!(editor_state.get_asset_path("example_texture.png").is_some());
+    }
+
+        #[test]
+    fn command_queue_integration() {
+        let mut editor_state = EditorState::new();
+        let mut engine = Core::new();
+        
+        // Enqueue commands through editor state
+        editor_state.command_queue_mut().enqueue(
+            crate::editor_commands::EditorCommand::CreateEntity("Player".to_string())
+        );
+        editor_state.command_queue_mut().enqueue(
+            crate::editor_commands::EditorCommand::CreateEntity("Enemy".to_string())
+        );
+        
+        // Verify commands are queued
+        assert_eq!(editor_state.command_queue().len(), 2);
+        
+        // Execute commands
+        let created_entities = editor_state.execute_commands(&mut engine);
+        
+        // Verify results
+        assert_eq!(created_entities.len(), 2);
+        assert_eq!(editor_state.command_queue().len(), 0); // Queue should be empty
+        
+        // Verify entities exist in engine
+        for entity in &created_entities {
+            assert!(engine.world().get_entity(*entity).is_ok());
+        }
+        
+        // Auto-select first created entity
+        if let Some(first_entity) = created_entities.first() {
+            editor_state.select_entity(*first_entity);
+            assert_eq!(editor_state.selected_entity(), Some(*first_entity));
+        }
+    }
+
+    #[test]
+    fn command_queue_error_handling() {
+        let mut editor_state = EditorState::new();
+        let mut engine = Core::new();
+        
+        // Try to delete non-existent entity
+        let fake_entity = Entity::from_raw(999);
+        editor_state.command_queue_mut().enqueue(
+            crate::editor_commands::EditorCommand::DeleteEntity(fake_entity)
+        );
+        
+        // Execute command
+        let created_entities = editor_state.execute_commands(&mut engine);
+        
+        // No entities should be created
+        assert_eq!(created_entities.len(), 0);
+        
+        // Check that error result is recorded
+        let results = editor_state.command_queue().last_results();
+        assert_eq!(results.len(), 1);
+        match &results[0] {
+            crate::editor_commands::CommandResult::Error { message } => {
+                assert!(message.contains("not found"));
+            }
+            _ => panic!("Expected error result"),
+        }
     }
 }

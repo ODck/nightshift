@@ -19,7 +19,7 @@
 //! - Debug panels for performance monitoring and diagnostics
 //! - Asset pipeline panels for content import and processing
 
-use crate::{gui::{AssetBrowserPanel, GuiRenderer, SceneHierarchyPanel}, EditorState};
+use crate::{GuiRenderer, EditorState};
 use engine_core::app::Core as CoreApp;
 use log::info;
 use std::sync::Arc;
@@ -243,6 +243,13 @@ impl<'a> RenderState<'a> {
         // This builds the UI geometry but doesn't render yet
         self.gui.draw_panels(engine_core, editor_state);
 
+        let created_entities = editor_state.execute_commands(engine_core);
+
+        // Auto-select first created entity for better UX
+        // if let Some(first_entity) = created_entities.first() {
+        //     editor_state.select_entity(*first_entity);
+        // }
+
         // 6. 3D Scene Rendering (future implementation)
         // When implemented, this will render the game world to the surface
         // The 3D scene should use LoadOp::Load to preserve the background
@@ -352,7 +359,6 @@ impl ApplicationHandler for EditorApp<'_> {
                     }
                 },
                 WindowEvent::RedrawRequested => {
-                    println!("Redraw requested");
                     if let (Some(state), Some(window)) = (&mut self.state, &self.window) {
                         match state.render(window, &mut self.engine_core, &mut self.editor_state) {
                             Ok(_) => {},
