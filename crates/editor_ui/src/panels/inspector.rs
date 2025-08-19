@@ -624,35 +624,74 @@ impl InspectorPanel {
                 return;
             }
             
-            egui::ComboBox::from_label("##add_component")
-                .selected_text("Select component type...")
-                .show_ui(ui, |ui| {
-                    for (category, components) in categories {
-                        ui.label(format!("📁 {}", category));
-                        ui.separator();
-                        
-                        for (_type_id, metadata) in components {
-                            let icon = metadata.icon.unwrap_or("🔧");
-                            let label = format!("  {} {}", icon, metadata.name);
-                            
-                            if ui.selectable_label(false, label).clicked() {
-                                let component_type = match metadata.name {
-                                    "Transform" => crate::editor_commands::ComponentType::Transform,
-                                    "Name" => crate::editor_commands::ComponentType::Name,
-                                    _ => crate::editor_commands::ComponentType::Custom(metadata.name.to_string()),
-                                };
-                                
-                                editor_state.command_queue_mut().enqueue(
-                                    crate::editor_commands::EditorCommand::AddComponent { entity, component_type }
-                                );
-                            }
-                        }
-                        
-                        ui.separator();
-                    }
-                });
+            // // Use a stable ID for the ComboBox to prevent flickering
+            // let combo_id = ui.make_persistent_id("add_component_combo");
             
-            ui.small("Components will be added with default values");
+            // egui::ComboBox::new(combo_id, "##add_component")
+            //     .selected_text("Select component type...")
+            //     .show_ui(ui, |ui| {
+            //         // Sort categories by name for stable ordering
+            //         let mut sorted_categories: Vec<_> = categories.iter().collect();
+            //         sorted_categories.sort_by_key(|(category_name, _)| *category_name);
+                    
+            //         for (category, components) in sorted_categories {
+            //             // Add category header without collapsing behavior
+            //             ui.separator();
+            //             ui.strong(format!("📁 {}", category));
+            //             ui.separator();
+                        
+            //             // Sort components within category for stable ordering
+            //             let mut sorted_components: Vec<_> = components.iter().collect();
+            //             sorted_components.sort_by_key(|(_, metadata)| metadata.name);
+                        
+            //             for (_type_id, metadata) in sorted_components {
+            //                 let icon = metadata.icon.unwrap_or("🔧");
+            //                 let label = format!("  {} {}", icon, metadata.name);
+                            
+            //                 if ui.selectable_label(false, label).clicked() {
+            //                     let component_type = match metadata.name {
+            //                         "Transform" => crate::editor_commands::ComponentType::Transform,
+            //                         "Name" => crate::editor_commands::ComponentType::Name,
+            //                         _ => crate::editor_commands::ComponentType::Custom(metadata.name.to_string()),
+            //                     };
+                                
+            //                     editor_state.command_queue_mut().enqueue(
+            //                         crate::editor_commands::EditorCommand::AddComponent { entity, component_type }
+            //                     );
+            //                 }
+                            
+            //                 // Show component description on hover
+            //                 if let Some(description) = metadata.description {
+            //                     ui.label("").on_hover_text(description);
+            //                 }
+            //             }
+            //         }
+            //     });
+            
+            // ui.small("Components will be added with default values");
+            
+            // Add quick access buttons for common components
+            ui.separator();
+            ui.label("Quick Add:");
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("📍 Transform").clicked() {
+                    editor_state.command_queue_mut().enqueue(
+                        crate::editor_commands::EditorCommand::AddComponent { 
+                            entity, 
+                            component_type: crate::editor_commands::ComponentType::Transform 
+                        }
+                    );
+                }
+                
+                if ui.small_button("📝 Name").clicked() {
+                    editor_state.command_queue_mut().enqueue(
+                        crate::editor_commands::EditorCommand::AddComponent { 
+                            entity, 
+                            component_type: crate::editor_commands::ComponentType::Name 
+                        }
+                    );
+                }
+            });
         });
     }
 
